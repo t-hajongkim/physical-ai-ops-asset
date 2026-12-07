@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "episode_id": {
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "OK",
+        "WARN_CORRECTED",
+        "FAILED"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "clock_skew_ms": {
+      "title": "Clock Skew Ms",
+      "type": "number"
+    },
+    "skew_corrected": {
+      "title": "Skew Corrected",
+      "type": "boolean"
+    },
+    "resampled_target_hz": {
+      "exclusiveMinimum": 0,
+      "title": "Resampled Target Hz",
+      "type": "number"
+    },
+    "dropped_frames": {
+      "minimum": 0,
+      "title": "Dropped Frames",
+      "type": "integer"
+    },
+    "missing_action_steps": {
+      "minimum": 0,
+      "title": "Missing Action Steps",
+      "type": "integer"
+    },
+    "synced_parquet_uri": {
+      "title": "Synced Parquet Uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "episode_id",
+    "status",
+    "clock_skew_ms",
+    "skew_corrected",
+    "resampled_target_hz",
+    "dropped_frames",
+    "missing_action_steps",
+    "synced_parquet_uri"
+  ],
+  "title": "SyncReport",
+  "type": "object"
+}

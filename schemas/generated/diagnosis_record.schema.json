@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "DiagnosisEvidence": {
+      "properties": {
+        "visual": {
+          "title": "Visual",
+          "type": "string"
+        },
+        "sensor": {
+          "title": "Sensor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "visual",
+        "sensor"
+      ],
+      "title": "DiagnosisEvidence",
+      "type": "object"
+    },
+    "ScreeningResult": {
+      "properties": {
+        "episode_id": {
+          "title": "Episode Id",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "NORMAL",
+            "ANOMALY",
+            "FAILED"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "needs_deep_diagnosis": {
+          "title": "Needs Deep Diagnosis",
+          "type": "boolean"
+        },
+        "reason_summary": {
+          "default": "",
+          "title": "Reason Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "model",
+        "verdict",
+        "score",
+        "needs_deep_diagnosis"
+      ],
+      "title": "ScreeningResult",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "episode_id": {
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "level1_screening": {
+      "$ref": "#/$defs/ScreeningResult"
+    },
+    "level2_provider": {
+      "title": "Level2 Provider",
+      "type": "string"
+    },
+    "failed": {
+      "title": "Failed",
+      "type": "boolean"
+    },
+    "failure_window_sec": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure Window Sec"
+    },
+    "root_cause_category": {
+      "title": "Root Cause Category",
+      "type": "string"
+    },
+    "evidence": {
+      "$ref": "#/$defs/DiagnosisEvidence"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    }
+  },
+  "required": [
+    "episode_id",
+    "level1_screening",
+    "level2_provider",
+    "failed",
+    "root_cause_category",
+    "evidence",
+    "confidence"
+  ],
+  "title": "DiagnosisRecord",
+  "type": "object"
+}

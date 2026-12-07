@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "CosmosTransferSpec": {
+      "properties": {
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "control_weight": {
+          "default": 1.0,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Control Weight",
+          "type": "number"
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "title": "CosmosTransferSpec",
+      "type": "object"
+    },
+    "DomainRandomization": {
+      "properties": {
+        "lighting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LightingRandomization"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaterialRandomization"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "DomainRandomization",
+      "type": "object"
+    },
+    "LightingRandomization": {
+      "properties": {
+        "intensity_range": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Intensity Range",
+          "type": "array"
+        },
+        "angle_deg": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Angle Deg",
+          "type": "array"
+        }
+      },
+      "required": [
+        "intensity_range",
+        "angle_deg"
+      ],
+      "title": "LightingRandomization",
+      "type": "object"
+    },
+    "MaterialRandomization": {
+      "properties": {
+        "packaging": {
+          "title": "Packaging",
+          "type": "string"
+        },
+        "roughness_range": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Roughness Range",
+          "type": "array"
+        }
+      },
+      "required": [
+        "packaging",
+        "roughness_range"
+      ],
+      "title": "MaterialRandomization",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "hypothesis_id": {
+      "title": "Hypothesis Id",
+      "type": "string"
+    },
+    "priority": {
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ],
+      "title": "Priority",
+      "type": "string"
+    },
+    "evidence_episodes": {
+      "minimum": 1,
+      "title": "Evidence Episodes",
+      "type": "integer"
+    },
+    "target_task": {
+      "title": "Target Task",
+      "type": "string"
+    },
+    "base_scene_usd": {
+      "title": "Base Scene Usd",
+      "type": "string"
+    },
+    "recommended_episodes": {
+      "minimum": 1,
+      "title": "Recommended Episodes",
+      "type": "integer"
+    },
+    "domain_randomization": {
+      "$ref": "#/$defs/DomainRandomization"
+    },
+    "cosmos_transfer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CosmosTransferSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "hypothesis_id",
+    "priority",
+    "evidence_episodes",
+    "target_task",
+    "base_scene_usd",
+    "recommended_episodes",
+    "domain_randomization"
+  ],
+  "title": "ScenarioConfig",
+  "type": "object"
+}
