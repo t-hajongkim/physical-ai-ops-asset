@@ -1,0 +1,20 @@
+[
+  {
+    "episode_id": "ep_ok",
+    "robot_id": "aloha-03",
+    "robot_type": "arm",
+    "control_mode": "vla",
+    "source_format": "hdf5",
+    "raw_blob_uri": "datasets/raw/aloha-03/ep_ok.hdf5",
+    "mock_payload": "mock-raw-ok"
+  },
+  {
+    "episode_id": "ep_fail",
+    "robot_id": "aloha-03",
+    "robot_type": "arm",
+    "control_mode": "vla",
+    "source_format": "hdf5",
+    "raw_blob_uri": "datasets/raw/aloha-03/ep_fail.hdf5",
+    "mock_payload": "mock-raw-fail"
+  }
+]
