@@ -1,20 +1,32 @@
 [
   {
+    "schema_version": "1.0",
     "episode_id": "ep_ok",
     "robot_id": "aloha-03",
+    "site_id": "pyeongtaek_fab1",
+    "zone_id": "lineA_station01",
     "robot_type": "arm",
+    "robot_model": "aloha_bimanual",
     "control_mode": "vla",
+    "policy_version": "vla_v1.2.0",
     "source_format": "hdf5",
-    "raw_blob_uri": "datasets/raw/aloha-03/ep_ok.hdf5",
+    "origin": "real",
+    "blob_uri": "datasets/raw/pyeongtaek_fab1/aloha-03/ep_ok.hdf5",
     "mock_payload": "mock-raw-ok"
   },
   {
+    "schema_version": "1.0",
     "episode_id": "ep_fail",
     "robot_id": "aloha-03",
+    "site_id": "pyeongtaek_fab1",
+    "zone_id": "lineA_station02",
     "robot_type": "arm",
+    "robot_model": "aloha_bimanual",
     "control_mode": "vla",
+    "policy_version": "vla_v1.2.0",
     "source_format": "hdf5",
-    "raw_blob_uri": "datasets/raw/aloha-03/ep_fail.hdf5",
+    "origin": "real",
+    "blob_uri": "datasets/raw/pyeongtaek_fab1/aloha-03/ep_fail.hdf5",
     "mock_payload": "mock-raw-fail"
   }
 ]
