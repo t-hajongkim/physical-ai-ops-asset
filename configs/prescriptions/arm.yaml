@@ -1,0 +1,63 @@
+domain: arm
+hypothesis_prefix: hyp-arm
+vla_templates:
+  grasp_slip:
+    scenario: friction_and_grasp_recovery_augmentation
+    domain_randomization:
+      object_friction_range: [0.25, 0.75]
+      lighting_specular_scale: [0.8, 1.8]
+      gripper_offset_mm: [-8.0, 8.0]
+    target_sim_episodes: 200
+  near_miss_grasp:
+    scenario: precision_grasp_margin_augmentation
+    domain_randomization:
+      object_pose_jitter_mm: [-12.0, 12.0]
+      approach_angle_deg: [-10.0, 10.0]
+    target_sim_episodes: 150
+  inefficient_trajectory:
+    scenario: time_optimal_trajectory_distillation
+    domain_randomization:
+      obstacle_layout_variants: 12
+      start_pose_jitter_mm: [-20.0, 20.0]
+    target_sim_episodes: 120
+  collision_spike:
+    scenario: contact_aware_compliance_augmentation
+    domain_randomization:
+      surface_stiffness_scale: [0.5, 2.0]
+      table_height_jitter_mm: [-5.0, 5.0]
+    target_sim_episodes: 200
+rule_templates:
+  grasp_slip:
+    parameter_adjustments:
+      gripper_close_force_scale: 1.15
+      approach_speed_scale: 0.85
+    safety_guardrails:
+      max_effort_nm: 4.0
+  near_miss_grasp:
+    parameter_adjustments:
+      pre_grasp_align_tolerance_mm: 2.0
+      dwell_before_close_sec: 0.2
+    safety_guardrails:
+      retry_limit: 2
+  inefficient_trajectory:
+    parameter_adjustments:
+      waypoint_blend_radius_mm: 10.0
+      max_joint_vel_scale: 1.1
+    safety_guardrails:
+      max_path_deviation_mm: 15.0
+  collision_spike:
+    parameter_adjustments:
+      contact_impedance_damping_scale: 1.25
+      descent_speed_scale: 0.75
+    safety_guardrails:
+      emergency_stop_effort_nm: 3.5
+default_vla_template:
+  scenario: targeted_arm_augmentation
+  domain_randomization:
+    pose_jitter_mm: [-10.0, 10.0]
+  target_sim_episodes: 100
+default_rule_template:
+  parameter_adjustments:
+    approach_speed_scale: 0.9
+  safety_guardrails:
+    max_effort_nm: 3.5

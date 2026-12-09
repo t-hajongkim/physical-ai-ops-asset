@@ -1,6 +1,7 @@
 dataset_name: vifailback
 default_hz: 30.0
-num_keyframes: 4
+keyframe_interval_sec: 0.5
+max_keyframes: 60
 qpos_key: observations/qpos
 effort_key: observations/effort
 action_key: action

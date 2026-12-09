@@ -1,0 +1,38 @@
+domain: amr
+hypothesis_prefix: hyp-amr
+vla_templates:
+  obstacle_deadlock:
+    scenario: dynamic_pedestrian_corridor_augmentation
+    domain_randomization:
+      crowd_density_scale: [1.0, 2.5]
+      corridor_width_m: [1.2, 2.4]
+    target_sim_episodes: 250
+  curb_slip:
+    scenario: wet_ramp_and_curb_traction_augmentation
+    domain_randomization:
+      wheel_friction_range: [0.2, 0.7]
+      slope_deg_range: [2.0, 10.0]
+    target_sim_episodes: 180
+rule_templates:
+  obstacle_deadlock:
+    parameter_adjustments:
+      local_planner_inflation_radius_m: 0.22
+      recovery_backoff_dist_m: 0.6
+    safety_guardrails:
+      max_linear_vel_mps: 0.8
+  curb_slip:
+    parameter_adjustments:
+      traction_torque_limit_scale: 0.8
+      max_incline_speed_mps: 0.5
+    safety_guardrails:
+      slip_ratio_abort_threshold: 0.25
+default_vla_template:
+  scenario: targeted_amr_navigation_augmentation
+  domain_randomization:
+    obstacle_layout_variants: 16
+  target_sim_episodes: 150
+default_rule_template:
+  parameter_adjustments:
+    max_linear_vel_mps: 0.7
+  safety_guardrails:
+    min_obstacle_clearance_m: 0.35

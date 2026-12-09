@@ -16,6 +16,8 @@ class Hdf5DatasetProfile(BaseModel):
     dataset_name: str = "generic_hdf5"
     default_hz: float = Field(default=30.0, gt=0.0)
     num_keyframes: int = Field(default=4, ge=0)
+    keyframe_interval_sec: float | None = Field(default=None, gt=0.0)
+    max_keyframes: int = Field(default=60, ge=1)
     qpos_key: str = "observations/qpos"
     effort_key: str | None = "observations/effort"
     action_key: str | None = "action"
@@ -89,7 +91,9 @@ class GenericHdf5Parser:
                         action - qpos, axis=-1
                     ).tolist()
 
-            keyframes = self._extract_keyframes(handle, num_steps)
+            keyframes, keyframe_timestamps_sec = self._extract_keyframes(
+                handle, timestamps_sec
+            )
             cameras = (
                 sorted(handle[p.images_group_key].keys())
                 if p.images_group_key and p.images_group_key in handle
@@ -104,6 +108,7 @@ class GenericHdf5Parser:
                 "sim": bool(handle.attrs.get("sim", False)),
                 "cameras": cameras,
                 "source_hz": p.default_hz,
+                "keyframe_timestamps_sec": keyframe_timestamps_sec,
             }
 
             if p.camera_timestamps_key and p.camera_timestamps_key in handle:
@@ -128,20 +133,49 @@ class GenericHdf5Parser:
             metadata=metadata,
         )
 
-    def _extract_keyframes(self, handle: h5py.File, num_steps: int) -> list[bytes]:
+    def _extract_keyframes(
+        self, handle: h5py.File, timestamps_sec: list[float]
+    ) -> tuple[list[bytes], list[float]]:
         cam_key = self.profile.camera_key
-        if not cam_key or cam_key not in handle or num_steps <= 0 or self.profile.num_keyframes <= 0:
-            return []
+        if not cam_key or cam_key not in handle or not timestamps_sec:
+            return [], []
         cam_ds = handle[cam_key]
-        count = min(self.profile.num_keyframes, len(cam_ds))
-        if count <= 0:
-            return []
-        indices = np.linspace(0, len(cam_ds) - 1, num=count, dtype=int)
+        total_frames = len(cam_ds)
+        if total_frames <= 0:
+            return [], []
+
+        ts = np.asarray(timestamps_sec[:total_frames], dtype=np.float64)
+        if len(ts) < total_frames:
+            ts = np.linspace(ts[0], ts[-1], num=total_frames)
+
+        indices: list[int]
+        if self.profile.keyframe_interval_sec is not None:
+            interval = self.profile.keyframe_interval_sec
+            start_t = float(ts[0])
+            end_t = float(ts[-1])
+            targets = np.arange(start_t, end_t + 1e-9, interval)
+            picked = [int(np.argmin(np.abs(ts - target))) for target in targets]
+            if end_t - float(ts[picked[-1]]) >= interval * 0.5:
+                picked.append(total_frames - 1)
+            elif len(picked) == 1 and total_frames > 1:
+                picked.append(total_frames - 1)
+            indices = list(dict.fromkeys(picked))
+            if len(indices) > self.profile.max_keyframes:
+                sub = np.linspace(0, len(indices) - 1, num=self.profile.max_keyframes, dtype=int)
+                indices = [indices[int(i)] for i in sub]
+        else:
+            if self.profile.num_keyframes <= 0:
+                return [], []
+            count = min(self.profile.num_keyframes, total_frames)
+            indices = [int(i) for i in np.linspace(0, total_frames - 1, num=count, dtype=int)]
+
         frames: list[bytes] = []
+        frame_times: list[float] = []
         for idx in indices:
-            raw = cam_ds[int(idx)]
+            raw = cam_ds[idx]
             if isinstance(raw, (bytes, bytearray, np.bytes_)):
                 frames.append(bytes(raw).rstrip(b"\x00"))
             else:
                 frames.append(np.asarray(raw).tobytes())
-        return frames
+            frame_times.append(round(float(ts[idx]), 3))
+        return frames, frame_times

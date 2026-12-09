@@ -83,7 +83,8 @@ def test_vifailback_parser_extracts_signals_and_keyframes() -> None:
 
     ep = parser.parse(raw, event)
     assert len(ep.timestamps_sec) == 30
-    assert len(ep.keyframes) == 4
+    assert len(ep.keyframes) == 3
+    assert ep.metadata["keyframe_timestamps_sec"] == [0.0, 0.5, 0.967]
     assert ep.keyframes[0] == b"\xff\xd8fakejpeg\xff\xd9"
     assert set(ep.signals.keys()) >= {
         "qpos_l2_norm",

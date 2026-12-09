@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from physical_ai_ops.adapters.diagnostics_anthropic import AnthropicDiagnostics
 from physical_ai_ops.adapters.mocks import (
     InMemoryEventBus,
     MockDiagnostics,
@@ -10,9 +11,10 @@ from physical_ai_ops.adapters.mocks import (
 )
 from physical_ai_ops.adapters.parser_hdf5 import GenericHdf5Parser
 from physical_ai_ops.adapters.storage_local import LocalDiskStorage
-from physical_ai_ops.core.ports import EventBusPort, StoragePort
+from physical_ai_ops.core.ports import DiagnosticsPort, EventBusPort, HypothesisPort, StoragePort
+from physical_ai_ops.hypothesis.aggregator import RuleBasedHypothesisAggregator
 from physical_ai_ops.pipeline.runner import PipelineService
-from physical_ai_ops.schemas.models import IngestEvent
+from physical_ai_ops.schemas.models import ControlMode, IngestEvent
 from physical_ai_ops.sync_validator.scipy_sync import ScipySyncValidator
 
 
@@ -24,6 +26,7 @@ def replay_local_files(
     zone_id: str = "bench01",
     robot_id: str = "robot-01",
     robot_model: str = "generic_arm",
+    control_mode: ControlMode = "vla",
     policy_version: str = "vla_v1.0.0",
     source_format: str = "hdf5",
 ) -> int:
@@ -40,7 +43,7 @@ def replay_local_files(
             zone_id=zone_id,
             robot_type="arm",
             robot_model=robot_model,
-            control_mode="vla",
+            control_mode=control_mode,
             policy_version=policy_version,
             source_format=source_format,
             origin="real",
@@ -59,11 +62,27 @@ def main() -> None:
         type=Path,
         default=Path("configs/datasets/vifailback.yaml"),
     )
+    parser.add_argument(
+        "--diagnostics",
+        choices=["mock", "opus"],
+        default="mock",
+    )
+    parser.add_argument(
+        "--model-config",
+        type=Path,
+        default=Path("configs/models/opus_5_5.yaml"),
+    )
+    parser.add_argument(
+        "--prescription-config",
+        type=Path,
+        default=Path("configs/prescriptions/arm.yaml"),
+    )
     parser.add_argument("--store-dir", type=Path, default=Path("output/local_store"))
     parser.add_argument("--site-id", default="local_site")
     parser.add_argument("--zone-id", default="bench01")
     parser.add_argument("--robot-id", default="robot-01")
     parser.add_argument("--robot-model", default="generic_arm")
+    parser.add_argument("--control-mode", choices=["vla", "rule_based"], default="vla")
     parser.add_argument("--policy-version", default="vla_v1.0.0")
     args = parser.parse_args()
 
@@ -77,16 +96,26 @@ def main() -> None:
         zone_id=args.zone_id,
         robot_id=args.robot_id,
         robot_model=args.robot_model,
+        control_mode=args.control_mode,
         policy_version=args.policy_version,
     )
+
+    diagnoser: DiagnosticsPort
+    hypothesis: HypothesisPort
+    if args.diagnostics == "opus":
+        diagnoser = AnthropicDiagnostics.from_yaml(args.model_config)
+        hypothesis = RuleBasedHypothesisAggregator.from_yaml(args.prescription_config)
+    else:
+        diagnoser = MockDiagnostics()
+        hypothesis = MockHypothesisAggregator()
 
     service = PipelineService(
         storage=storage,
         event_bus=event_bus,
         parser=GenericHdf5Parser.from_yaml(args.profile),
         sync=ScipySyncValidator(),
-        diagnoser=MockDiagnostics(),
-        hypothesis=MockHypothesisAggregator(),
+        diagnoser=diagnoser,
+        hypothesis=hypothesis,
     )
     proposal = service.run()
     print(f"[DONE] replayed={replayed}, store_dir={storage.root_dir}")
