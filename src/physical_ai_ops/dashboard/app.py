@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+
+
+def _load_episodes(store_dir: Path) -> list[dict[str, Any]]:
+    diag_dirs = [
+        store_dir / "datasets" / "reports",
+        store_dir / "artifacts" / "diagnostics",
+    ]
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for diag_dir in diag_dirs:
+        if not diag_dir.exists():
+            continue
+        for l1_file in sorted(diag_dir.glob("*_l1.json")):
+            data = json.loads(l1_file.read_text(encoding="utf-8"))
+            ep_id = data.get("episode_id") or l1_file.stem.removesuffix("_l1")
+            by_id[ep_id] = {
+                "episode_id": ep_id,
+                "verdict": data.get("verdict", "PASS"),
+                "needs_deep_diagnosis": bool(data.get("needs_deep_diagnosis", False)),
+                "root_cause": None,
+                "failure_window_sec": None,
+                "evidence": {},
+                "l1": data,
+                "diag": None,
+            }
+
+        for diag_file in sorted(diag_dir.glob("*_diag.json")):
+            data = json.loads(diag_file.read_text(encoding="utf-8"))
+            ep_id = data.get("episode_id") or diag_file.stem.removesuffix("_diag")
+            entry = by_id.setdefault(ep_id, {"episode_id": ep_id})
+            entry.update(
+                {
+                    "verdict": data.get("verdict", entry.get("verdict", "FAIL")),
+                    "needs_deep_diagnosis": True,
+                    "root_cause": data.get("root_cause") or data.get("root_cause_category"),
+                    "failure_window_sec": data.get("failure_window_sec"),
+                    "evidence": data.get("evidence", {}),
+                    "diag": data,
+                }
+            )
+
+    return [by_id[k] for k in sorted(by_id.keys())]
+
+
+def _render_live_html(refresh_interval_sec: int) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Physical AI Ops — Live Streaming Dashboard</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }}
+  header {{ background: #0f172a; color: #f8fafc; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; }}
+  main {{ max-width: 1200px; margin: 18px auto; padding: 0 16px; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px; }}
+  .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }}
+  .k {{ font-size: 12px; color: #64748b; font-weight: 700; }}
+  .v {{ font-size: 24px; font-weight: 800; margin-top: 4px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th, td {{ padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }}
+  .badge {{ padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 800; }}
+  .FAIL {{ background: #fee2e2; color: #b91c1c; }}
+  .INEFFICIENT_PASS {{ background: #fef3c7; color: #b45309; }}
+  .PASS {{ background: #dcfce7; color: #15803d; }}
+  pre {{ background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; }}
+</style>
+</head>
+<body>
+<header>
+  <div><b>Physical AI Ops Live Dashboard</b> <span id="status" style="font-size:12px;color:#93c5fd;margin-left:8px;">실시간 폴링 ({refresh_interval_sec}s)</span></div>
+  <div id="updated" style="font-size:12px;color:#94a3b8;"></div>
+</header>
+<main>
+  <div class="kpis">
+    <div class="card"><div class="k">누적 에피소드</div><div class="v" id="k-total">0</div></div>
+    <div class="card"><div class="k">FAIL</div><div class="v" style="color:#dc2626;" id="k-fail">0</div></div>
+    <div class="card"><div class="k">INEFFICIENT_PASS</div><div class="v" style="color:#d97706;" id="k-ineff">0</div></div>
+    <div class="card"><div class="k">PASS (L2 스킵)</div><div class="v" style="color:#16a34a;" id="k-pass">0</div></div>
+  </div>
+  <div class="card" style="margin-bottom:16px;">
+    <div style="font-weight:800;margin-bottom:8px;">최신 처방전 (action_proposal.yaml)</div>
+    <pre id="proposal">대기 중...</pre>
+  </div>
+  <div class="card">
+    <div style="font-weight:800;margin-bottom:8px;">유입 에피소드 목록</div>
+    <table>
+      <thead><tr><th>Episode ID</th><th>Verdict</th><th>Root Cause</th><th>Failure Window</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+<script>
+async function poll() {{
+  const [sRes, pRes] = await Promise.all([fetch('/api/summary'), fetch('/api/proposal')]);
+  const s = await sRes.json();
+  document.getElementById('k-total').textContent = s.total;
+  document.getElementById('k-fail').textContent = s.verdicts.FAIL || 0;
+  document.getElementById('k-ineff').textContent = s.verdicts.INEFFICIENT_PASS || 0;
+  document.getElementById('k-pass').textContent = s.verdicts.PASS || 0;
+  document.getElementById('updated').textContent = 'Updated: ' + new Date().toLocaleTimeString();
+  document.getElementById('rows').innerHTML = s.episodes.map(e => `
+    <tr>
+      <td><code>${{e.episode_id}}</code></td>
+      <td><span class="badge ${{e.verdict}}">${{e.verdict}}</span></td>
+      <td>${{e.root_cause || '-'}}</td>
+      <td>${{e.failure_window_sec ? e.failure_window_sec.join('s ~ ') + 's' : '-'}}</td>
+    </tr>
+  `).join('');
+  if (pRes.ok) {{
+    const p = await pRes.json();
+    document.getElementById('proposal').textContent = JSON.stringify(p, null, 2);
+  }}
+}}
+poll();
+setInterval(poll, {refresh_interval_sec * 1000});
+</script>
+</body>
+</html>"""
+
+
+def create_app(
+    store_dir: str | Path,
+    videos_dir: str | Path | None = None,
+    refresh_interval_sec: int = 3,
+) -> FastAPI:
+    root = Path(store_dir).resolve()
+    vdir = Path(videos_dir).resolve() if videos_dir else None
+
+    app = FastAPI(title="Physical AI Ops Dashboard", version="0.1.0")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        return _render_live_html(refresh_interval_sec=refresh_interval_sec)
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "store_dir": str(root)}
+
+    @app.get("/api/summary")
+    def summary() -> dict[str, Any]:
+        episodes = _load_episodes(root)
+        verdict_counts = Counter(ep["verdict"] for ep in episodes)
+        cause_counts = Counter(
+            ep["root_cause"] for ep in episodes if ep.get("root_cause")
+        )
+        return {
+            "total": len(episodes),
+            "verdicts": dict(verdict_counts),
+            "root_causes": dict(cause_counts.most_common()),
+            "episodes": episodes,
+        }
+
+    @app.get("/api/episodes/{episode_id}")
+    def get_episode(episode_id: str) -> dict[str, Any]:
+        episodes = {ep["episode_id"]: ep for ep in _load_episodes(root)}
+        if episode_id not in episodes:
+            raise HTTPException(status_code=404, detail=f"Episode not found: {episode_id}")
+        return episodes[episode_id]
+
+    @app.get("/api/proposal")
+    def get_proposal() -> dict[str, Any]:
+        candidates = [
+            root / "datasets" / "reports" / "action_proposal.yaml",
+            root / "artifacts" / "proposals" / "action_proposal.yaml",
+        ]
+        for proposal_path in candidates:
+            if proposal_path.exists():
+                return yaml.safe_load(proposal_path.read_text(encoding="utf-8")) or {}
+        raise HTTPException(status_code=404, detail="No action_proposal.yaml found")
+
+    @app.get("/api/videos/{episode_id}.mp4")
+    def get_video(episode_id: str) -> FileResponse:
+        if vdir is None or "/" in episode_id or "\\" in episode_id or ".." in episode_id:
+            raise HTTPException(status_code=404, detail="Video not available")
+        target = (vdir / f"{episode_id}.mp4").resolve()
+        if vdir not in target.parents or not target.exists():
+            raise HTTPException(status_code=404, detail=f"Video not found: {episode_id}")
+        return FileResponse(target, media_type="video/mp4")
+
+    return app
+
+
+def get_default_app() -> FastAPI:
+    return create_app(
+        store_dir=os.environ.get("PHYSICAL_AI_STORE_DIR", "output/local_store"),
+        videos_dir=os.environ.get("PHYSICAL_AI_VIDEOS_DIR"),
+    )
