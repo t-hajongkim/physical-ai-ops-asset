@@ -76,14 +76,20 @@ pytest -v
 - **참고용 LeRobot 변환본**: https://huggingface.co/datasets/sii-rhos-ai/vifailback-dataset-lerobot
 - **논문**: https://arxiv.org/html/2512.02787v3
 
-### 2.2 Hugging Face에서 `.hdf5` 다운로드
+### 2.2 벤치마크 동일 52개 샘플만 다운로드 (약 4.4 GiB)
+
+전체 데이터셋은 478 GiB(5,202개 `.hdf5`)로 매우 크므로, 벤치마크와 동일한 **52개 샘플(약 4.4 GiB)**만 내려받는 전용 스크립트를 실행합니다.
 
 ```bash
 pip install huggingface_hub
-hf download sii-rhos-ai/ViFailback-Dataset --repo-type dataset --include "*.hdf5" --local-dir data/vifailback
+python scripts/download_vifailback_sample.py
 ```
 
-다운로드 후 `data/vifailback/<태스크명>/episode_*.hdf5` 형태로 파일이 저장됩니다.
+다운로드가 끝나면 `data/vifailback/<태스크명>/episode_*.hdf5` 형태로 52개 파일이 저장됩니다. 더 적은 개수로 빠르게 테스트하려면 `--limit 5` 옵션을 붙입니다.
+
+```bash
+python scripts/download_vifailback_sample.py --limit 5
+```
 
 ### 2.3 대시보드 재생용 MP4 영상 추출 (선택, 영상 재생 시 필요)
 
