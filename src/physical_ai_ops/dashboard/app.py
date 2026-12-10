@@ -63,18 +63,30 @@ def _render_live_html(refresh_interval_sec: int) -> str:
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }}
   header {{ background: #0f172a; color: #f8fafc; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; }}
-  main {{ max-width: 1200px; margin: 18px auto; padding: 0 16px; }}
+  main {{ max-width: 1400px; margin: 18px auto; padding: 0 16px; }}
   .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px; }}
   .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }}
   .k {{ font-size: 12px; color: #64748b; font-weight: 700; }}
   .v {{ font-size: 24px; font-weight: 800; margin-top: 4px; }}
+  .split {{ display: grid; grid-template-columns: minmax(360px, 1.1fr) minmax(380px, 1.2fr); gap: 16px; align-items: start; }}
+  @media (max-width: 960px) {{ .split {{ grid-template-columns: 1fr; }} }}
   table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
   th, td {{ padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }}
+  tbody tr {{ cursor: pointer; }}
+  tbody tr:hover {{ background: #f1f5f9; }}
+  tbody tr.selected {{ background: #eff6ff; }}
   .badge {{ padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 800; }}
   .FAIL {{ background: #fee2e2; color: #b91c1c; }}
   .INEFFICIENT_PASS {{ background: #fef3c7; color: #b45309; }}
   .PASS {{ background: #dcfce7; color: #15803d; }}
-  pre {{ background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; }}
+  video {{ width: 100%; border-radius: 8px; background: #0f172a; max-height: 320px; }}
+  .btn {{ border: 1px solid #cbd5e1; background: #fff; color: #0f172a; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }}
+  .btn.primary {{ background: #2563eb; color: #fff; border-color: #2563eb; }}
+  .controls {{ display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; align-items: center; }}
+  .kv-grid {{ display: grid; grid-template-columns: 140px 1fr; gap: 6px 10px; font-size: 12px; margin-bottom: 12px; }}
+  .kv-key {{ color: #475569; font-weight: 700; word-break: break-all; }}
+  .kv-val {{ color: #0f172a; word-break: break-word; }}
+  pre {{ background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; max-height: 320px; }}
 </style>
 </head>
 <body>
@@ -90,34 +102,122 @@ def _render_live_html(refresh_interval_sec: int) -> str:
     <div class="card"><div class="k">PASS (L2 스킵)</div><div class="v" style="color:#16a34a;" id="k-pass">0</div></div>
   </div>
   <div class="card" style="margin-bottom:16px;">
-    <div style="font-weight:800;margin-bottom:8px;">최신 처방전 (action_proposal.yaml)</div>
+    <div style="font-weight:800;margin-bottom:8px;">최신 처방전 전체 키 (action_proposal.yaml)</div>
     <pre id="proposal">대기 중...</pre>
   </div>
-  <div class="card">
-    <div style="font-weight:800;margin-bottom:8px;">유입 에피소드 목록</div>
-    <table>
-      <thead><tr><th>Episode ID</th><th>Verdict</th><th>Root Cause</th><th>Failure Window</th></tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
+  <div class="split">
+    <div class="card">
+      <div style="font-weight:800;margin-bottom:8px;">유입 에피소드 목록 (행 클릭 시 영상 및 전체 키 표시)</div>
+      <table>
+        <thead><tr><th>Episode ID</th><th>Verdict</th><th>Root Cause</th><th>Failure Window</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="card" id="detail-panel">
+      <div style="font-weight:800;margin-bottom:8px;">선택 에피소드 상세 (영상, 근거, 전체 JSON 키)</div>
+      <div id="detail-empty" style="font-size:13px;color:#64748b;">왼쪽 목록에서 에피소드를 선택하면 MP4 영상과 모든 진단 키가 표시됩니다.</div>
+      <div id="detail-body" style="display:none;">
+        <div style="margin-bottom:8px;"><code id="d-id" style="font-weight:800;"></code> <span id="d-badge" class="badge"></span></div>
+        <video id="d-video" controls playsinline></video>
+        <div id="d-video-msg" style="font-size:12px;color:#64748b;margin-top:4px;"></div>
+        <div class="controls">
+          <button type="button" class="btn primary" id="btn-jump">실패 구간 바로가기</button>
+          <button type="button" class="btn" onclick="setSpeed(0.5)">0.5x</button>
+          <button type="button" class="btn" onclick="setSpeed(1.0)">1.0x</button>
+          <button type="button" class="btn" onclick="setSpeed(1.5)">1.5x</button>
+        </div>
+        <div style="font-weight:800;font-size:13px;margin:10px 0 6px;">진단 근거 (Evidence Keys)</div>
+        <div id="d-evidence" class="kv-grid"></div>
+        <details open>
+          <summary style="cursor:pointer;font-weight:800;font-size:13px;margin-bottom:6px;">전체 진단 JSON 키 보기</summary>
+          <pre id="d-raw"></pre>
+        </details>
+      </div>
+    </div>
   </div>
 </main>
 <script>
-async function poll() {{
-  const [sRes, pRes] = await Promise.all([fetch('/api/summary'), fetch('/api/proposal')]);
-  const s = await sRes.json();
-  document.getElementById('k-total').textContent = s.total;
-  document.getElementById('k-fail').textContent = s.verdicts.FAIL || 0;
-  document.getElementById('k-ineff').textContent = s.verdicts.INEFFICIENT_PASS || 0;
-  document.getElementById('k-pass').textContent = s.verdicts.PASS || 0;
-  document.getElementById('updated').textContent = 'Updated: ' + new Date().toLocaleTimeString();
-  document.getElementById('rows').innerHTML = s.episodes.map(e => `
-    <tr>
+let cachedEpisodes = [];
+let selectedId = null;
+let loadedVideoId = null;
+
+function setSpeed(rate) {{
+  const v = document.getElementById('d-video');
+  if (v) v.playbackRate = rate;
+}}
+
+function renderDetail(ep) {{
+  if (!ep) return;
+  document.getElementById('detail-empty').style.display = 'none';
+  document.getElementById('detail-body').style.display = 'block';
+  document.getElementById('d-id').textContent = ep.episode_id;
+  const badge = document.getElementById('d-badge');
+  badge.textContent = ep.verdict;
+  badge.className = 'badge ' + ep.verdict;
+
+  const video = document.getElementById('d-video');
+  const vmsg = document.getElementById('d-video-msg');
+  if (loadedVideoId !== ep.episode_id) {{
+    loadedVideoId = ep.episode_id;
+    video.src = '/api/videos/' + encodeURIComponent(ep.episode_id) + '.mp4';
+    vmsg.textContent = '';
+    video.onerror = () => {{ vmsg.textContent = 'MP4 영상 파일이 아직 없거나 PHYSICAL_AI_VIDEOS_DIR가 설정되지 않았습니다.'; }};
+  }}
+
+  const jumpBtn = document.getElementById('btn-jump');
+  const win = ep.failure_window_sec;
+  if (Array.isArray(win) && win.length >= 1) {{
+    jumpBtn.disabled = false;
+    jumpBtn.textContent = '실패 구간 바로가기 (' + win[0] + 's)';
+    jumpBtn.onclick = () => {{ video.currentTime = Number(win[0]) || 0; video.play(); }};
+  }} else {{
+    jumpBtn.disabled = true;
+    jumpBtn.textContent = '실패 구간 없음';
+  }}
+
+  const evObj = ep.evidence || {{}};
+  const evKeys = Object.keys(evObj);
+  document.getElementById('d-evidence').innerHTML = evKeys.length
+    ? evKeys.map(k => `<div class="kv-key">${{k}}</div><div class="kv-val">${{typeof evObj[k] === 'object' ? JSON.stringify(evObj[k]) : evObj[k]}}</div>`).join('')
+    : '<div class="kv-val" style="color:#64748b;">근거 데이터 없음</div>';
+
+  document.getElementById('d-raw').textContent = JSON.stringify(ep, null, 2);
+}}
+
+function selectEpisode(id) {{
+  selectedId = id;
+  renderTable();
+  const ep = cachedEpisodes.find(e => e.episode_id === id);
+  renderDetail(ep);
+}}
+
+function renderTable() {{
+  document.getElementById('rows').innerHTML = cachedEpisodes.map(e => `
+    <tr class="${{e.episode_id === selectedId ? 'selected' : ''}}" onclick="selectEpisode('${{e.episode_id}}')">
       <td><code>${{e.episode_id}}</code></td>
       <td><span class="badge ${{e.verdict}}">${{e.verdict}}</span></td>
       <td>${{e.root_cause || '-'}}</td>
       <td>${{e.failure_window_sec ? e.failure_window_sec.join('s ~ ') + 's' : '-'}}</td>
     </tr>
   `).join('');
+}}
+
+async function poll() {{
+  const [sRes, pRes] = await Promise.all([fetch('/api/summary'), fetch('/api/proposal')]);
+  const s = await sRes.json();
+  cachedEpisodes = s.episodes || [];
+  document.getElementById('k-total').textContent = s.total;
+  document.getElementById('k-fail').textContent = s.verdicts.FAIL || 0;
+  document.getElementById('k-ineff').textContent = s.verdicts.INEFFICIENT_PASS || 0;
+  document.getElementById('k-pass').textContent = s.verdicts.PASS || 0;
+  document.getElementById('updated').textContent = 'Updated: ' + new Date().toLocaleTimeString();
+  if (!selectedId && cachedEpisodes.length > 0) {{
+    selectedId = cachedEpisodes[0].episode_id;
+  }}
+  renderTable();
+  if (selectedId) {{
+    renderDetail(cachedEpisodes.find(e => e.episode_id === selectedId));
+  }}
   if (pRes.ok) {{
     const p = await pRes.json();
     document.getElementById('proposal').textContent = JSON.stringify(p, null, 2);
