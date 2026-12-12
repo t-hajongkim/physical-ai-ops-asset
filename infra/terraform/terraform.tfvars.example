@@ -1,0 +1,27 @@
+# Copy this file to terraform.tfvars and adjust values for your Azure environment.
+# terraform.tfvars should stay local (not committed) when it holds environment-specific settings.
+
+project_name = "phyaiops"
+env          = "staging"
+location     = "koreacentral"
+
+# Leave empty to auto-generate a unique 6-char suffix for Storage, Key Vault, and ACR.
+name_suffix = ""
+
+# Override VNet CIDRs to avoid overlap with existing corporate or peered networks.
+vnet_address_space = ["10.40.0.0/16"]
+aca_subnet_prefix  = "10.40.0.0/23"
+pe_subnet_prefix   = "10.40.2.0/27"
+
+# Container image built into the provisioned ACR (az acr build).
+container_image_name = "physical-ai-ops"
+container_image_tag  = "latest"
+
+# Optional sizing & security overrides
+acr_sku                            = "Basic"
+storage_replication_type           = "LRS"
+eventhub_sku                       = "Basic"
+dashboard_external_ingress         = true
+aca_internal_load_balancer_enabled = false
+enable_eventhub_worker             = true
+worker_diagnostics_mode            = "opus"

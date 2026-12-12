@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from dataclasses import dataclass
 from physical_ai_ops.adapters.event_azure_hubs import AzureEventHubsBus
 from physical_ai_ops.adapters.mocks import MockDiagnostics, MockHypothesisAggregator
 from physical_ai_ops.adapters.parser_hdf5 import GenericHdf5Parser
@@ -19,6 +20,14 @@ from physical_ai_ops.edge_replay.local_replay import chunk_paths_by_sizes, repla
 from physical_ai_ops.pipeline.runner import PipelineService
 from physical_ai_ops.schemas.models import IngestEvent
 from physical_ai_ops.sync_validator.scipy_sync import ScipySyncValidator
+from physical_ai_ops.worker.eventhub_worker import EventHubWorker
+
+
+@dataclass
+class _FakeBlobProperties:
+    name: str
+    size: int
+    etag: str
 
 
 class _FakeDownloader:
@@ -30,25 +39,69 @@ class _FakeDownloader:
 
 
 class _FakeBlobClient:
-    def __init__(self, store: dict[str, bytes], name: str) -> None:
-        self._store = store
+    def __init__(self, container: _FakeContainerClient, name: str) -> None:
+        self._container = container
         self._name = name
 
     def upload_blob(self, data: bytes, overwrite: bool = True) -> None:
-        if not overwrite and self._name in self._store:
+        if not overwrite and self._name in self._container.blobs:
             raise FileExistsError(self._name)
-        self._store[self._name] = bytes(data)
+        self._container.blobs[self._name] = bytes(data)
+        self._container.etags[self._name] = f"etag-{self._container.next_version()}"
 
-    def download_blob(self) -> _FakeDownloader:
-        return _FakeDownloader(self._store[self._name])
+    def exists(self) -> bool:
+        return self._name in self._container.blobs
+
+    def delete_blob(self) -> None:
+        self._container.blobs.pop(self._name, None)
+        self._container.etags.pop(self._name, None)
+
+    def get_blob_properties(self) -> _FakeBlobProperties:
+        data = self._container.blobs[self._name]
+        return _FakeBlobProperties(
+            name=self._name,
+            size=len(data),
+            etag=self._container.etags.get(self._name, "etag-0"),
+        )
+
+    def download_blob(
+        self,
+        offset: int | None = None,
+        length: int | None = None,
+    ) -> _FakeDownloader:
+        self._container.download_calls.append((self._name, offset, length))
+        data = self._container.blobs[self._name]
+        if offset is not None:
+            end = offset + length if length is not None else len(data)
+            return _FakeDownloader(data[offset:end])
+        return _FakeDownloader(data)
 
 
 class _FakeContainerClient:
-    def __init__(self) -> None:
+    def __init__(self, container_name: str = "physical-ai-ops") -> None:
+        self.container_name = container_name
         self.blobs: dict[str, bytes] = {}
+        self.etags: dict[str, str] = {}
+        self.download_calls: list[tuple[str, int | None, int | None]] = []
+        self._ver = 0
+
+    def next_version(self) -> int:
+        self._ver += 1
+        return self._ver
 
     def get_blob_client(self, blob_name: str) -> _FakeBlobClient:
-        return _FakeBlobClient(self.blobs, blob_name)
+        return _FakeBlobClient(self, blob_name)
+
+    def list_blobs(self, name_starts_with: str = "") -> list[_FakeBlobProperties]:
+        return [
+            _FakeBlobProperties(
+                name=name,
+                size=len(data),
+                etag=self.etags.get(name, "etag-0"),
+            )
+            for name, data in sorted(self.blobs.items())
+            if name.startswith(name_starts_with)
+        ]
 
 
 class _FakeEventBatch:
@@ -248,3 +301,124 @@ def test_dashboard_app_serves_summary_episode_proposal_and_video(tmp_path: Path)
     vid = client.get("/api/videos/ep_01.mp4")
     assert vid.status_code == 200
     assert vid.headers["content-type"] == "video/mp4"
+
+
+def test_dashboard_azure_blob_range_partial_download_frames_and_etag_cache() -> None:
+    fake_container = _FakeContainerClient("physical-ai-ops")
+    storage = AzureBlobStorage(container_client=fake_container)
+
+    storage.save_json(
+        "datasets/reports/ep_02_l1.json",
+        {"episode_id": "ep_02", "verdict": "FAIL", "needs_deep_diagnosis": True},
+    )
+    storage.save_json(
+        "datasets/reports/ep_02_diag.json",
+        {
+            "episode_id": "ep_02",
+            "verdict": "FAIL",
+            "root_cause": "slip_during_lift",
+            "failure_window_sec": [1.5, 3.0],
+            "evidence": {"summary": "물체 미끄러짐"},
+        },
+    )
+    storage.save_yaml(
+        "datasets/reports/action_proposal.yaml",
+        {"hypothesis_id": "hyp-blob-01", "control_mode": "vla"},
+    )
+    video_bytes = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    storage.upload_raw("videos/ep_02.mp4", video_bytes)
+    storage.upload_raw("frames/ep_02/frame_00_1.50s.jpg", b"\xff\xd8frame0\xff\xd9")
+
+    client = TestClient(
+        create_app(blob_container_client=fake_container, summary_cache_ttl_sec=0.0)
+    )
+
+    health = client.get("/api/health").json()
+    assert health == {"status": "ok", "backend": "azure_blob", "container": "physical-ai-ops"}
+
+    assert client.get("/api/summary").json()["total"] == 1
+    first_downloads = len(fake_container.download_calls)
+    assert first_downloads == 2
+
+    assert client.get("/api/summary").json()["total"] == 1
+    assert len(fake_container.download_calls) == first_downloads
+
+    storage.save_json(
+        "datasets/reports/ep_02_diag.json",
+        {
+            "episode_id": "ep_02",
+            "verdict": "FAIL",
+            "root_cause": "grasp_slip",
+            "failure_window_sec": [1.5, 3.0],
+            "evidence": {"summary": "갱신된 진단"},
+        },
+    )
+    updated_ep = client.get("/api/episodes/ep_02").json()
+    assert updated_ep["root_cause"] == "grasp_slip"
+    assert len(fake_container.download_calls) == first_downloads + 1
+
+    assert client.get("/api/proposal").json()["hypothesis_id"] == "hyp-blob-01"
+
+    frames = client.get("/api/episodes/ep_02/frames").json()["frames"]
+    assert len(frames) == 1
+    assert frames[0]["timestamp_sec"] == 1.5
+    frame_res = client.get(frames[0]["url"])
+    assert frame_res.status_code == 200
+    assert frame_res.headers["content-type"] == "image/jpeg"
+
+    fake_container.download_calls.clear()
+    partial = client.get("/api/videos/ep_02.mp4", headers={"Range": "bytes=10-19"})
+    assert partial.status_code == 206
+    assert partial.content == video_bytes[10:20]
+    assert partial.headers["accept-ranges"] == "bytes"
+    assert partial.headers["content-range"] == f"bytes 10-19/{len(video_bytes)}"
+    assert fake_container.download_calls == [("videos/ep_02.mp4", 10, 10)]
+
+
+def test_eventhub_worker_consumes_saves_reports_keyframes_and_skips_existing(
+    tmp_path: Path,
+) -> None:
+    fake_container = _FakeContainerClient("physical-ai-ops")
+    broker = _FakeEventHubBroker()
+    storage = AzureBlobStorage(container_client=fake_container)
+    bus = AzureEventHubsBus(producer_client=broker, consumer_client=broker)
+
+    sample = _make_sample_hdf5(tmp_path / "cut_sausage" / "episode_0.hdf5", steps=30)
+    blob_uri = "datasets/raw/robot-01/cut_sausage__episode_0.hdf5"
+    storage.upload_raw(blob_uri, sample.read_bytes())
+
+    ev = IngestEvent(
+        episode_id="cut_sausage__fail_0",
+        robot_id="robot-01",
+        site_id="pyeongtaek_fab1",
+        zone_id="aloha_bench01",
+        robot_type="arm",
+        robot_model="aloha_vx300s",
+        control_mode="vla",
+        policy_version="vla_v1.2.0",
+        source_format="hdf5",
+        origin="real",
+        blob_uri=blob_uri,
+        metadata={"task_name": "cut_sausage"},
+    )
+    bus.publish(ev)
+
+    worker = EventHubWorker(
+        storage=storage,
+        event_bus=bus,
+        parser=GenericHdf5Parser.from_yaml(Path("configs/datasets/vifailback.yaml")),
+        sync=ScipySyncValidator(),
+        diagnoser=MockDiagnostics(),
+        hypothesis=MockHypothesisAggregator(),
+        skip_existing=True,
+    )
+    assert worker.run_once() == 1
+    assert "datasets/reports/cut_sausage__fail_0_l1.json" in fake_container.blobs
+    assert "datasets/reports/cut_sausage__fail_0_diag.json" in fake_container.blobs
+    assert "datasets/reports/action_proposal.yaml" in fake_container.blobs
+    frame_blobs = [k for k in fake_container.blobs if k.startswith("frames/cut_sausage__fail_0/")]
+    assert len(frame_blobs) >= 1
+
+    bus.publish(ev)
+    assert worker.run_once() == 0
+

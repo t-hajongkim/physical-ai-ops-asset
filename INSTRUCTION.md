@@ -12,7 +12,7 @@
 |---|---|---|---|
 | Git | 2.40+ | 레포지토리 클론 | https://git-scm.com/downloads |
 | Python | 3.11+ (3.12 권장) | 파이프라인 및 테스트 실행 | https://www.python.org/downloads/ |
-| Docker Desktop | 최신 | Container Apps용 이미지 빌드 및 푸시 | https://www.docker.com/products/docker-desktop/ |
+| Docker Desktop | 최신 (선택) | 로컬 이미지 빌드용 (`az acr build` 사용 시 불필요) | https://www.docker.com/products/docker-desktop/ |
 | Azure CLI (`az`) | 2.60+ | Azure 로그인 및 Key Vault 시크릿 등록 | https://learn.microsoft.com/cli/azure/install-azure-cli |
 | Terraform | 1.6+ | Azure 인프라 자동 생성 | https://developer.hashicorp.com/terraform/install |
 | FFmpeg | 6.0+ | `.hdf5` 카메라 프레임에서 MP4 영상 추출 | Windows: `winget install Gyan.FFmpeg` / macOS: `brew install ffmpeg` |
@@ -65,7 +65,7 @@ pip install -e ".[azure,dashboard,dev]"
 pytest -v
 ```
 
-`21 passed`가 출력되면 로컬 코드와 환경이 정상입니다.
+`23 passed`가 출력되면 로컬 코드와 환경이 정상입니다.
 
 ---
 
@@ -180,165 +180,112 @@ python -m physical_ai_ops.edge_replay.local_replay data/vifailback/*/*.hdf5 \
 
 ---
 
-## 4. 배포 1단계: Docker 이미지 빌드 및 레지스트리 푸시
+## 4. 배포 1단계: Azure 로그인, Feature 등록 및 Terraform 인프라 생성
 
-레포 루트에 포함된 `Dockerfile`로 이미지를 빌드하고 GitHub Container Registry(GHCR)에 푸시합니다.
+기업 보안 기준(Storage와 Key Vault 공용 접근 차단, 공유키 비활성화, Entra RBAC)을 충족하도록 VNet, Private Endpoint, ACR(`AcrPull`) 조합으로 생성합니다. 모든 리소스 이름, 리전, VNet CIDR, 이미지 태그는 `terraform.tfvars`에서 환경별로 설정합니다.
 
-### 4.1 GHCR 로그인
-
-GitHub Personal Access Token(`write:packages`, `read:packages` 권한)을 발급받은 뒤 로그인합니다.
-
-```bash
-echo "<GITHUB_PAT>" | docker login ghcr.io -u <GITHUB_USERNAME> --password-stdin
-```
-
-### 4.2 이미지 빌드 및 푸시
-
-```bash
-docker build -t ghcr.io/<GITHUB_USERNAME>/physical-ai-ops:latest .
-docker push ghcr.io/<GITHUB_USERNAME>/physical-ai-ops:latest
-```
-
-> 참고: GHCR 패키지가 Private이면 GitHub Packages 설정에서 Public으로 전환하거나, Azure Container Registry(ACR)를 생성해 푸시하세요.
-
----
-
-## 5. 배포 2단계: Azure 로그인 및 Terraform 인프라 생성
-
-### 5.1 Azure CLI 로그인 및 구독 선택
+### 4.1 Azure CLI 로그인 및 필수 기능 등록
 
 ```bash
 az login
-az account list --output table
 az account set --subscription "<SUBSCRIPTION_ID>"
+az feature register --namespace Microsoft.Network --name AllowBringYourOwnPublicIpAddress
 ```
 
-### 5.2 Terraform 변수 확인 및 초기화
+### 4.2 변수 파일 준비 및 인프라 생성 (`ARM_STORAGE_USE_AZUREAD=true`)
 
-전역 고유 이름 충돌을 피하려면 `name_suffix`를 고유한 숫자나 문자열로 지정합니다.
-
-```bash
-cd infra/terraform
-terraform init
-terraform plan \
-  -var="name_suffix=01" \
-  -var="container_image=ghcr.io/<GITHUB_USERNAME>/physical-ai-ops:latest"
-```
-
-### 5.3 Azure 리소스 생성 (`terraform apply`)
-
-```bash
-terraform apply \
-  -var="name_suffix=01" \
-  -var="container_image=ghcr.io/<GITHUB_USERNAME>/physical-ai-ops:latest"
-```
-
-승인 프롬프트에서 `yes`를 입력하면 아래 리소스가 자동 생성됩니다.
-- Resource Group (`rg-phyaiops-staging`)
-- User-Assigned Managed Identity (`id-phyaiops-staging`) 및 4종 RBAC 권한
-- Storage Account + Private Container (`physical-ai-ops`)
-- Event Hubs Namespace + Hub (`physical-ai-ingest`)
-- Key Vault (RBAC 모드)
-- Log Analytics Workspace + Container Apps Environment + Container App (HTTPS 8000 Ingress)
-
-### 5.4 생성된 접속 주소 확인
-
-```bash
-terraform output
-```
-
-출력된 5개 값(`storage_account_blob_endpoint`, `eventhub_namespace_fqdn`, `key_vault_uri`, `managed_identity_client_id`, `dashboard_url`)을 메모합니다.
-
----
-
-## 6. 배포 3단계: Azure Key Vault 시크릿 등록
-
-### 6.1 본인 계정에 Key Vault 쓰기 권한 부여 (최초 1회)
-
-RBAC 모드 Key Vault이므로 현재 로그인한 본인 계정에 `Key Vault Secrets Officer` 역할을 부여합니다.
-
-```bash
-MY_OID=$(az ad signed-in-user show --query id -o tsv)
-KV_ID=$(az keyvault show --name "kv-phyaiops-staging-01" --query id -o tsv)
-az role assignment create --assignee "$MY_OID" --role "Key Vault Secrets Officer" --scope "$KV_ID"
-```
-
-### 6.2 `anthropic-api-key` 시크릿 저장
-
-```bash
-az keyvault secret set \
-  --vault-name "kv-phyaiops-staging-01" \
-  --name "anthropic-api-key" \
-  --value "<YOUR_ANTHROPIC_API_KEY>"
-```
-
-Container App이 Managed Identity로 이 시크릿을 읽어 `ANTHROPIC_API_KEY` 환경변수로 자동 주입합니다.
-
----
-
-## 7. 배포 4단계: 실제 Azure 라이브 30초 배치 스트리밍 검증
-
-### 7.1 본인 계정에 Blob 및 Event Hubs 권한 부여 (로컬에서 Azure로 쏠 때 최초 1회)
-
-```bash
-RG="rg-phyaiops-staging"
-ST_ID=$(az storage account show -g "$RG" -n "stphyaiopsstaging01" --query id -o tsv)
-EH_ID=$(az eventhubs namespace show -g "$RG" -n "evhns-phyaiops-staging-01" --query id -o tsv)
-
-az role assignment create --assignee "$MY_OID" --role "Storage Blob Data Contributor" --scope "$ST_ID"
-az role assignment create --assignee "$MY_OID" --role "Azure Event Hubs Data Sender" --scope "$EH_ID"
-az role assignment create --assignee "$MY_OID" --role "Azure Event Hubs Data Receiver" --scope "$EH_ID"
-```
-
-### 7.2 환경변수 설정 및 라이브 배치 스트리밍 실행
-
-레포 루트로 돌아온 뒤 `terraform output` 값을 환경변수로 넣고 실행합니다.
+먼저 템플릿을 복사해 본인 환경에 맞게 수정합니다 (`name_suffix`를 비워두면 6자리 고유 접미사가 자동 생성되며, VNet CIDR도 사내망과 겹치지 않게 변경할 수 있습니다).
 
 Windows PowerShell:
 
 ```powershell
-cd ..\..
-$env:AZURE_STORAGE_ACCOUNT_URL = "https://stphyaiopsstaging01.blob.core.windows.net/"
-$env:AZURE_STORAGE_CONTAINER = "physical-ai-ops"
-$env:AZURE_EVENTHUB_NAMESPACE = "evhns-phyaiops-staging-01.servicebus.windows.net"
-$env:AZURE_EVENTHUB_NAME = "physical-ai-ingest"
-$env:ANTHROPIC_API_KEY = "sk-ant-..."
-
-python -m physical_ai_ops.edge_replay.local_replay data/vifailback/*/*.hdf5 `
-  --profile configs/datasets/vifailback.yaml `
-  --storage azure `
-  --eventbus azure `
-  --diagnostics opus `
-  --model-config configs/models/opus_5_5.yaml `
-  --prescription-config configs/prescriptions/arm.yaml `
-  --batch-sizes 10,10,10,2,10,10 `
-  --interval-sec 30
+cd infra\terraform
+Copy-Item terraform.tfvars.example terraform.tfvars
+$env:ARM_STORAGE_USE_AZUREAD = "true"
+terraform init
+terraform apply
 ```
 
 macOS / Linux:
 
 ```bash
-cd ../..
-export AZURE_STORAGE_ACCOUNT_URL="https://stphyaiopsstaging01.blob.core.windows.net/"
-export AZURE_STORAGE_CONTAINER="physical-ai-ops"
-export AZURE_EVENTHUB_NAMESPACE="evhns-phyaiops-staging-01.servicebus.windows.net"
-export AZURE_EVENTHUB_NAME="physical-ai-ingest"
-export ANTHROPIC_API_KEY="sk-ant-..."
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars
+export ARM_STORAGE_USE_AZUREAD=true
+terraform init
+terraform apply
+```
 
-python -m physical_ai_ops.edge_replay.local_replay data/vifailback/*/*.hdf5 \
-  --profile configs/datasets/vifailback.yaml \
-  --storage azure \
-  --eventbus azure \
-  --diagnostics opus \
-  --model-config configs/models/opus_5_5.yaml \
-  --prescription-config configs/prescriptions/arm.yaml \
-  --batch-sizes 10,10,10,2,10,10 \
-  --interval-sec 30
+생성되는 주요 리소스:
+- Resource Group, User-Assigned Managed Identity
+- ACR (`var.acr_sku`, `admin_enabled = false`) + `AcrPull` 권한
+- VNet (`var.vnet_address_space`), 서브넷 `snet-aca` (`var.aca_subnet_prefix`), `snet-pe` (`var.pe_subnet_prefix`)
+- Private Storage Account + Private Key Vault + Private DNS Zone 2개 + Private Endpoint 2개
+- Event Hubs Namespace (`local_authentication_enabled = false`) + `var.eventhub_name`
+- VNet 통합 Container Apps 환경, 대시보드 앱, Event Hubs 전용 소비 워커 (`var.enable_eventhub_worker = true`)
+
+```bash
+terraform output
+```
+
+---
+
+## 5. 배포 2단계: ACR 클라우드 빌드 (`az acr build`)
+
+로컬 Docker 로그인이나 외부 PAT 없이 Azure 내부에서 이미지를 빌드해 생성된 ACR에 푸시합니다.
+
+```bash
+ACR_NAME=$(terraform -chdir=infra/terraform output -raw acr_name)
+az acr build \
+  --registry "${ACR_NAME}" \
+  --image physical-ai-ops:latest \
+  .
+```
+
+---
+
+## 6. 배포 3단계: Private Key Vault 시크릿 등록
+
+Key Vault의 데이터 평면(`*.vault.azure.net`)은 공용 접근이 차단되어 있으므로, Azure 관리 평면 API(`management.azure.com`)로 시크릿을 안전하게 등록합니다.
+
+```bash
+SUB_ID=$(az account show --query id -o tsv)
+RG_NAME=$(terraform -chdir=infra/terraform output -raw resource_group_name)
+KV_NAME=$(terraform -chdir=infra/terraform output -raw key_vault_name)
+az rest --method PUT \
+  --url "https://management.azure.com/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.KeyVault/vaults/${KV_NAME}/secrets/anthropic-api-key?api-version=2023-07-01" \
+  --body "{\"properties\":{\"value\":\"${ANTHROPIC_API_KEY}\"}}"
+```
+
+Container App(대시보드와 Event Hubs 워커)이 Managed Identity로 이 시크릿을 읽어 `ANTHROPIC_API_KEY` 환경변수로 자동 주입합니다.
+
+---
+
+## 7. 배포 4단계: VNet 내부 라이브 30초 배치 스트리밍 검증
+
+Private Endpoint 환경이므로 Container App 내부(`az containerapp exec`)에서 ViFailback 스트리밍을 실행합니다.
+
+### 7.1 분리된 Event Hubs 워커로 비동기 처리 (권장, P2 구조)
+
+전용 Event Hubs 워커가 상시 구독하고 있으므로, 송신 스크립트는 `--publish-only`로 업로드와 이벤트 발행만 수행하고 즉시 종료합니다.
+
+```bash
+RG_NAME=$(terraform -chdir=infra/terraform output -raw resource_group_name)
+APP_NAME=$(terraform -chdir=infra/terraform output -raw dashboard_app_name)
+az containerapp exec -g "${RG_NAME}" -n "${APP_NAME}" --command \
+  "python scripts/run_azure_vifailback.py --batch-sizes 10,10,10,2,10,10 --interval-sec 30 --skip-existing --publish-only"
+```
+
+### 7.2 단일 프로세스 직접 실행 (워커 미사용 시)
+
+```bash
+az containerapp exec -g "${RG_NAME}" -n "${APP_NAME}" --command \
+  "python scripts/run_azure_vifailback.py --batch-sizes 10,10,10,2,10,10 --interval-sec 30 --skip-existing --use-eventhub --diagnostics opus"
 ```
 
 ### 7.3 라이브 대시보드 확인
 
-`terraform output dashboard_url`로 출력된 HTTPS 주소에 브라우저로 접속해 에피소드 유입, 판정 분포, 처방전 키, MP4 영상을 확인합니다.
+`terraform -chdir=infra/terraform output -raw dashboard_url`로 출력된 HTTPS 주소에 브라우저로 접속해 에피소드 유입, 판정 분포, 처방전 요약 카드 5개, MP4 영상(206 Range 탐색), 키프레임 8장 갤러리, 한국어 진단 근거를 확인합니다.
 
 ---
 
@@ -348,5 +295,5 @@ python -m physical_ai_ops.edge_replay.local_replay data/vifailback/*/*.hdf5 \
 
 ```bash
 cd infra/terraform
-terraform destroy -var="name_suffix=01"
+terraform destroy
 ```
