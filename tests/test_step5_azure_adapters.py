@@ -297,6 +297,9 @@ def test_dashboard_app_serves_summary_episode_proposal_and_video(tmp_path: Path)
 
     proposal = client.get("/api/proposal").json()
     assert proposal["hypothesis_id"] == "hyp-001"
+    assert "data_advice_plan" in proposal
+    assert len(proposal["data_advice_plan"]["recommendations"]) == 1
+    assert "Data Advice" in client.get("/").text
 
     vid = client.get("/api/videos/ep_01.mp4")
     assert vid.status_code == 200
@@ -421,4 +424,52 @@ def test_eventhub_worker_consumes_saves_reports_keyframes_and_skips_existing(
 
     bus.publish(ev)
     assert worker.run_once() == 0
+
+
+def test_event_hubs_checkpoints_last_processed_event_not_unprocessed_tail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from physical_ai_ops.adapters.event_azure_hubs import _build_checkpoint_store
+
+    monkeypatch.delenv("AZURE_EVENTHUB_CHECKPOINT_CONTAINER", raising=False)
+    assert _build_checkpoint_store() is None
+
+    events = [
+        IngestEvent(
+            episode_id=f"ep_{i}",
+            robot_id="robot-01",
+            site_id="site-a",
+            zone_id="zone-1",
+            robot_type="arm",
+            robot_model="aloha",
+            control_mode="vla",
+            policy_version="v1",
+            source_format="hdf5",
+            origin="real",
+            blob_uri=f"raw/ep_{i}.hdf5",
+        )
+        for i in range(5)
+    ]
+    payloads = [ev.model_dump_json().encode("utf-8") for ev in events]
+
+    class _RecordingConsumer:
+        def __init__(self) -> None:
+            self.checkpointed: list[bytes] = []
+
+        def receive_batch(self, *, on_event_batch: Any, **kwargs: Any) -> None:
+            parent = self
+
+            class _Ctx:
+                def update_checkpoint(self, event: bytes) -> None:
+                    parent.checkpointed.append(event)
+
+            on_event_batch(_Ctx(), payloads)
+
+    consumer = _RecordingConsumer()
+    bus = AzureEventHubsBus(consumer_client=consumer, max_events=2)
+    received = bus.consume()
+
+    assert [ev.episode_id for ev in received] == ["ep_0", "ep_1"]
+    assert consumer.checkpointed == [payloads[1]]
+
 

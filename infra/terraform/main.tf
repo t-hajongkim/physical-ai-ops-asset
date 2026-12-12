@@ -10,12 +10,18 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
+    azapi = {
+      source  = "azure/azapi"
+      version = "~> 2.0"
+    }
   }
 }
 
 provider "azurerm" {
   features {}
 }
+
+provider "azapi" {}
 
 resource "random_string" "suffix" {
   length  = 6
@@ -54,6 +60,12 @@ resource "azurerm_storage_account" "raw" {
 
 resource "azurerm_storage_container" "ops" {
   name                  = var.storage_container_name
+  storage_account_id    = azurerm_storage_account.raw.id
+  container_access_type = "private"
+}
+
+resource "azurerm_storage_container" "eventhub_checkpoints" {
+  name                  = var.eventhub_checkpoint_container_name
   storage_account_id    = azurerm_storage_account.raw.id
   container_access_type = "private"
 }
@@ -266,6 +278,15 @@ resource "azurerm_container_app" "pipeline" {
     identity            = azurerm_user_assigned_identity.ops.id
   }
 
+  dynamic "secret" {
+    for_each = var.enable_dashboard_auth ? [1] : []
+    content {
+      name                = "entra-client-secret"
+      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${var.dashboard_auth_client_secret_name}"
+      identity            = azurerm_user_assigned_identity.ops.id
+    }
+  }
+
   template {
     min_replicas = var.min_replicas
     max_replicas = var.max_replicas
@@ -379,6 +400,10 @@ resource "azurerm_container_app" "eventhub_worker" {
         value = azurerm_eventhub.ingest.name
       }
       env {
+        name  = "AZURE_EVENTHUB_CHECKPOINT_CONTAINER"
+        value = azurerm_storage_container.eventhub_checkpoints.name
+      }
+      env {
         name        = "ANTHROPIC_API_KEY"
         secret_name = "anthropic-api-key"
       }
@@ -393,4 +418,33 @@ resource "azurerm_container_app" "eventhub_worker" {
     azurerm_private_endpoint.blob,
     azurerm_private_endpoint.kv,
   ]
+}
+
+resource "azapi_resource" "dashboard_auth" {
+  count     = var.enable_dashboard_auth ? 1 : 0
+  type      = "Microsoft.App/containerApps/authConfigs@2024-03-01"
+  name      = "current"
+  parent_id = azurerm_container_app.pipeline.id
+
+  body = {
+    properties = {
+      platform = {
+        enabled = true
+      }
+      globalValidation = {
+        unauthenticatedClientAction = "RedirectToLoginPage"
+        excludedPaths               = ["/api/health"]
+      }
+      identityProviders = {
+        azureActiveDirectory = {
+          enabled = true
+          registration = {
+            openIdIssuer             = "https://sts.windows.net/${var.dashboard_auth_tenant_id != "" ? var.dashboard_auth_tenant_id : data.azurerm_client_config.current.tenant_id}/v2.0"
+            clientId                 = var.dashboard_auth_client_id
+            clientSecretSettingName  = "entra-client-secret"
+          }
+        }
+      }
+    }
+  }
 }

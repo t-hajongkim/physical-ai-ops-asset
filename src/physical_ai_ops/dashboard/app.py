@@ -13,9 +13,56 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 
 from physical_ai_ops.adapters.storage_azure_blob import AzureBlobStorage
+from physical_ai_ops.hypothesis.aggregator import RuleBasedHypothesisAggregator
 
 _REPORT_PREFIXES = ("datasets/reports/", "artifacts/diagnostics/")
 _FRAME_TS_RE = re.compile(r"_(\d+(?:\.\d+)?)s\.jpe?g$", re.IGNORECASE)
+_REPO_PRESCRIPTIONS_DIR = Path(__file__).resolve().parents[3] / "configs" / "prescriptions"
+
+
+def _enrich_proposal_with_data_advice(proposal: dict[str, Any]) -> dict[str, Any]:
+    if not proposal:
+        return proposal
+    sim = proposal.get("sim_augmentation")
+    rule = proposal.get("rule_tuning")
+    if (
+        (isinstance(sim, dict) and sim.get("data_advice_plan"))
+        or (isinstance(rule, dict) and rule.get("data_advice_plan"))
+        or proposal.get("data_advice_plan")
+    ):
+        return proposal
+
+    block = sim if isinstance(sim, dict) else (rule if isinstance(rule, dict) else {})
+    domain = str(block.get("domain") or "arm")
+    if not _is_safe_segment(domain):
+        domain = "arm"
+    cause_counts = block.get("cause_counts")
+    if not isinstance(cause_counts, dict) or not cause_counts:
+        top_cause = str(proposal.get("target_root_cause") or proposal.get("root_cause") or "unknown_failure")
+        evidence_count = int(proposal.get("evidence_episodes") or 1)
+        cause_counts = {top_cause: max(1, evidence_count)}
+
+    yaml_candidates = [
+        Path("configs") / "prescriptions" / f"{domain}.yaml",
+        _REPO_PRESCRIPTIONS_DIR / f"{domain}.yaml",
+    ]
+    aggregator: RuleBasedHypothesisAggregator | None = None
+    for candidate in yaml_candidates:
+        if candidate.is_file():
+            aggregator = RuleBasedHypothesisAggregator.from_yaml(candidate)
+            break
+    if aggregator is None:
+        aggregator = RuleBasedHypothesisAggregator()
+
+    plan = aggregator.build_data_advice_from_counts(cause_counts)
+    enriched = dict(proposal)
+    if isinstance(sim, dict):
+        enriched["sim_augmentation"] = {**sim, "data_advice_plan": plan}
+    elif isinstance(rule, dict):
+        enriched["rule_tuning"] = {**rule, "data_advice_plan": plan}
+    else:
+        enriched["data_advice_plan"] = plan
+    return enriched
 
 
 def _merge_episode_payloads(
@@ -203,6 +250,28 @@ def _render_live_html(refresh_interval_sec: int) -> str:
   .kv-grid {{ display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font-size: 12.5px; margin-bottom: 12px; }}
   .kv-key {{ color: #475569; font-weight: 700; overflow-wrap: anywhere; }}
   .kv-val {{ color: #0f172a; overflow-wrap: anywhere; }}
+  .advice-section {{ margin: 12px 0; border-top: 1px solid #e2e8f0; padding-top: 12px; }}
+  .advice-header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }}
+  .advice-headline {{ font-size: 13px; color: #1e293b; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-weight: 600; }}
+  .advice-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 10px; }}
+  .advice-card {{ background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }}
+  .advice-top {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .prio-badge {{ font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 99px; color: #fff; background: #2563eb; }}
+  .prio-P1 {{ background: #dc2626; }}
+  .prio-P2 {{ background: #d97706; }}
+  .prio-P3 {{ background: #2563eb; }}
+  .advice-title {{ font-size: 13.5px; font-weight: 800; color: #0f172a; }}
+  .advice-why {{ font-size: 12px; color: #475569; line-height: 1.45; }}
+  .mix-bar {{ display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: #e2e8f0; }}
+  .mix-real {{ background: #2563eb; }}
+  .mix-rec {{ background: #f59e0b; }}
+  .mix-sim {{ background: #10b981; }}
+  .mix-legend {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: #334155; }}
+  .mix-dot {{ display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }}
+  .chip-row {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+  .chip {{ background: #e2e8f0; color: #1e293b; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; }}
+  .cond-list {{ margin: 0; padding-left: 16px; font-size: 12px; color: #334155; line-height: 1.5; }}
+  .advice-foot {{ display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 6px; margin-top: auto; }}
   pre {{ background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; max-height: 320px; }}
 </style>
 </head>
@@ -226,6 +295,14 @@ def _render_live_html(refresh_interval_sec: int) -> str:
       <div class="prop-item"><div class="pk">근거 건수</div><div class="pv" id="p-count">-</div></div>
       <div class="prop-item"><div class="pk">대상 정책</div><div class="pv" id="p-policy">-</div></div>
       <div class="prop-item"><div class="pk">권고 조치</div><div class="pv" id="p-action">-</div></div>
+    </div>
+    <div class="advice-section" id="data-advice-section" style="display:none;">
+      <div class="advice-header">
+        <div style="font-weight:800;font-size:13.5px;">Data Advice (필요 수집 데이터셋 가이드)</div>
+        <div id="advice-totals" style="font-size:12px;font-weight:700;color:#1d4ed8;"></div>
+      </div>
+      <div class="advice-headline" id="advice-headline"></div>
+      <div class="advice-grid" id="advice-grid"></div>
     </div>
     <details>
       <summary style="cursor:pointer;font-weight:700;font-size:12.5px;color:#475569;">원문 JSON 전체 키 보기</summary>
@@ -360,18 +437,93 @@ function renderDetail(ep) {{
   document.getElementById('d-raw').textContent = JSON.stringify(ep, null, 2);
 }}
 
+function esc(val) {{
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}}
+
+function renderDataAdvice(plan) {{
+  const sec = document.getElementById('data-advice-section');
+  if (!plan || !Array.isArray(plan.recommendations) || !plan.recommendations.length) {{
+    sec.style.display = 'none';
+    return;
+  }}
+  sec.style.display = 'block';
+  document.getElementById('advice-headline').textContent = plan.headline || '';
+  document.getElementById('advice-totals').textContent =
+    '권장 수집량 합계: 실로봇 ' + (plan.total_recommended_real_episodes ?? 0) +
+    '건 + 시뮬레이션 ' + (plan.total_recommended_sim_episodes ?? 0) + '건';
+
+  document.getElementById('advice-grid').innerHTML = plan.recommendations.map(rec => {{
+    const mix = rec.dataset_mix || {{ real_teleop_ratio: 35, recovery_dagger_ratio: 20, sim_dr_ratio: 45 }};
+    const rPct = Number(mix.real_teleop_ratio) || 0;
+    const dPct = Number(mix.recovery_dagger_ratio) || 0;
+    const sPct = Number(mix.sim_dr_ratio) || 0;
+    const mods = (rec.required_modalities || []).map(m => `<span class="chip">${{esc(m)}}</span>`).join('');
+    const conds = (rec.collection_conditions || []).map(c => `<li>${{esc(c)}}</li>`).join('');
+    const prio = esc(rec.priority || 'P1');
+    return `
+      <div class="advice-card">
+        <div class="advice-top">
+          <div>
+            <span class="prio-badge prio-${{prio}}">${{prio}}</span>
+            <code style="margin-left:6px;font-weight:800;">${{esc(rec.root_cause)}}</code>
+          </div>
+          <span style="font-size:12px;font-weight:700;color:#475569;">${{esc(rec.observed_count)}}건 (${{esc(rec.share_pct)}}%)</span>
+        </div>
+        <div class="advice-title">${{esc(rec.title)}}</div>
+        <div class="advice-why">${{esc(rec.why_needed)}}</div>
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px;">권장 데이터셋 구성 비율</div>
+          <div class="mix-bar">
+            <div class="mix-real" style="width:${{rPct}}%"></div>
+            <div class="mix-rec" style="width:${{dPct}}%"></div>
+            <div class="mix-sim" style="width:${{sPct}}%"></div>
+          </div>
+          <div class="mix-legend" style="margin-top:4px;">
+            <span><span class="mix-dot mix-real"></span>실로봇 텔레옵 ${{rPct}}%</span>
+            <span><span class="mix-dot mix-rec"></span>회복 궤적(DAgger) ${{dPct}}%</span>
+            <span><span class="mix-dot mix-sim"></span>시뮬 DR ${{sPct}}%</span>
+          </div>
+        </div>
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px;">필수 센서 및 카메라</div>
+          <div class="chip-row">${{mods}}</div>
+        </div>
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px;">구체적 수집 조건</div>
+          <ul class="cond-list">${{conds}}</ul>
+        </div>
+        <div class="advice-foot">
+          <span><b>수집량:</b> 실로봇 ${{esc(rec.recommended_real_episodes)}}건 / 시뮬 ${{esc(rec.recommended_sim_episodes)}}건</span>
+          <span><b>품질 게이트:</b> ${{esc(rec.quality_gate)}}</span>
+        </div>
+      </div>
+    `;
+  }}).join('');
+}}
+
 function renderProposal(p) {{
   document.getElementById('proposal').textContent = JSON.stringify(p, null, 2);
   document.getElementById('p-id').textContent = p.hypothesis_id || '-';
   const ev = p.evidence_summary || {{}};
-  document.getElementById('p-cause').textContent = ev.top_root_cause || p.root_cause || '-';
-  document.getElementById('p-count').textContent = ev.total_diagnosed !== undefined ? (ev.total_diagnosed + '건') : '-';
+  document.getElementById('p-cause').textContent = p.target_root_cause || ev.top_root_cause || p.root_cause || '-';
+  const countVal = p.evidence_episodes !== undefined ? p.evidence_episodes : ev.total_diagnosed;
+  document.getElementById('p-count').textContent = countVal !== undefined ? (countVal + '건') : '-';
   document.getElementById('p-policy').textContent = p.target_policy_version || p.control_mode || '-';
   const rec = (p.sim_augmentation && p.sim_augmentation.scenario)
     || (p.rule_tuning && Object.keys(p.rule_tuning.parameter_adjustments || {{}}).join(', '))
     || p.recommended_action
     || '-';
   document.getElementById('p-action').textContent = rec;
+  const plan = (p.sim_augmentation && p.sim_augmentation.data_advice_plan)
+    || (p.rule_tuning && p.rule_tuning.data_advice_plan)
+    || p.data_advice_plan
+    || null;
+  renderDataAdvice(plan);
 }}
 
 function selectEpisode(id) {{
@@ -543,7 +695,7 @@ def create_app(
                     continue
                 try:
                     raw = blob_client.download_blob().readall().decode("utf-8")
-                    return yaml.safe_load(raw) or {}
+                    return _enrich_proposal_with_data_advice(yaml.safe_load(raw) or {})
                 except KeyError:
                     continue
             raise HTTPException(status_code=404, detail="No action_proposal.yaml found")
@@ -554,7 +706,9 @@ def create_app(
         ]
         for proposal_path in candidates:
             if proposal_path.exists():
-                return yaml.safe_load(proposal_path.read_text(encoding="utf-8")) or {}
+                return _enrich_proposal_with_data_advice(
+                    yaml.safe_load(proposal_path.read_text(encoding="utf-8")) or {}
+                )
         raise HTTPException(status_code=404, detail="No action_proposal.yaml found")
 
     @app.get("/api/videos/{episode_id}.mp4")

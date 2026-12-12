@@ -21,7 +21,14 @@ container_image_tag  = "latest"
 acr_sku                            = "Basic"
 storage_replication_type           = "LRS"
 eventhub_sku                       = "Basic"
+eventhub_checkpoint_container_name = "eventhub-checkpoints"
 dashboard_external_ingress         = true
 aca_internal_load_balancer_enabled = false
 enable_eventhub_worker             = true
 worker_diagnostics_mode            = "opus"
+
+# Microsoft Entra ID Easy Auth for the dashboard (set true for production)
+enable_dashboard_auth             = false
+dashboard_auth_client_id          = ""
+dashboard_auth_client_secret_name = "dashboard-auth-client-secret"
+dashboard_auth_tenant_id          = ""

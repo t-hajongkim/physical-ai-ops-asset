@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 azure = [
     "azure-eventhub>=5.12",
+    "azure-eventhub-checkpointstoreblob>=1.1",
     "azure-identity>=1.17",
     "azure-storage-blob>=12.20",
 ]

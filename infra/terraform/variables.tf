@@ -52,6 +52,36 @@ variable "eventhub_name" {
   description = "Event Hub name for IngestEvent streaming."
 }
 
+variable "eventhub_checkpoint_container_name" {
+  type        = string
+  default     = "eventhub-checkpoints"
+  description = "Private Blob container storing Event Hubs consumer partition checkpoints."
+}
+
+variable "enable_dashboard_auth" {
+  type        = bool
+  default     = false
+  description = "Enable Microsoft Entra ID Easy Auth on the dashboard Container App."
+}
+
+variable "dashboard_auth_client_id" {
+  type        = string
+  default     = ""
+  description = "Entra ID App Registration client ID used when enable_dashboard_auth is true."
+}
+
+variable "dashboard_auth_client_secret_name" {
+  type        = string
+  default     = "dashboard-auth-client-secret"
+  description = "Key Vault secret name storing the Entra ID App Registration client secret."
+}
+
+variable "dashboard_auth_tenant_id" {
+  type        = string
+  default     = ""
+  description = "Optional Entra ID tenant ID override for Easy Auth. Defaults to the current Azure tenant."
+}
+
 variable "eventhub_partition_count" {
   type        = number
   default     = 2

@@ -8,24 +8,100 @@ vla_templates:
       lighting_specular_scale: [0.8, 1.8]
       gripper_offset_mm: [-8.0, 8.0]
     target_sim_episodes: 200
+    data_advice:
+      title: "저마찰 파지 및 미끄러짐 회복(Re-grasp) 데이터셋"
+      why_needed: "물체 표면 마찰 변화와 초기 그리퍼 정렬 오차로 파지 직후 미끄러짐이 반복됩니다."
+      dataset_mix:
+        real_teleop_ratio: 30
+        recovery_dagger_ratio: 20
+        sim_dr_ratio: 50
+      required_modalities:
+        - "손목 RGB 카메라 (30Hz, 근접 파지 시야)"
+        - "오버헤드 RGB 카메라 (작업대 전역)"
+        - "그리퍼 전류 및 토크 (effort)"
+        - "관절 위치 및 액션 델타 (qpos, action)"
+      collection_conditions:
+        - "저마찰 표면(마찰계수 0.25~0.45) 및 미끄러운 재질 물체 포함"
+        - "조명 반사 강도 0.8~1.8배 변화 환경에서 촬영"
+        - "파지 직전 그리퍼 위치 오차 -8~+8mm 의도적 주입"
+        - "미끄러짐 발생 직후 재파지(re-grasp)로 복구하는 DAgger 궤적 필수 포함"
+      quality_gate: "30Hz 멀티카메라 동기화, clock skew <= 20ms, 접촉 구간(effort 급변) 키프레임 누락 0건"
+      recommended_real_episodes: 40
+      recommended_sim_episodes: 200
   near_miss_grasp:
     scenario: precision_grasp_margin_augmentation
     domain_randomization:
       object_pose_jitter_mm: [-12.0, 12.0]
       approach_angle_deg: [-10.0, 10.0]
     target_sim_episodes: 150
+    data_advice:
+      title: "정밀 접근 자세 및 미세 정렬(Micro-alignment) 데이터셋"
+      why_needed: "물체 초기 위치와 접근 각도 편차로 그리퍼가 가장자리를 스치며 재시도합니다."
+      dataset_mix:
+        real_teleop_ratio: 35
+        recovery_dagger_ratio: 25
+        sim_dr_ratio: 40
+      required_modalities:
+        - "손목 RGB 카메라 (고해상도, 30Hz)"
+        - "오버헤드 RGB 또는 Depth 카메라"
+        - "엔드이펙터 6DoF 자세 및 관절 위치 (qpos)"
+        - "그리퍼 개폐 신호 (gripper_state)"
+      collection_conditions:
+        - "물체 초기 위치 -12~+12mm 및 회전 오차 다양화"
+        - "접근 각도 -10~+10도 편차 조건에서 정밀 정렬 데모 수집"
+        - "1차 파지 빗나감 후 미세 보정해 성공하는 회복 궤적 집중 수집"
+        - "작업대 배경과 유사 색상의 저대비 물체 케이스 포함"
+      quality_gate: "손목 카메라 가림(occlusion) 10% 이하, 30Hz 동기화, 파지 직전 0.5초 정지 구간 기록"
+      recommended_real_episodes: 35
+      recommended_sim_episodes: 150
   inefficient_trajectory:
     scenario: time_optimal_trajectory_distillation
     domain_randomization:
       obstacle_layout_variants: 12
       start_pose_jitter_mm: [-20.0, 20.0]
     target_sim_episodes: 120
+    data_advice:
+      title: "최단 경로 및 저지연 모션 증류(Trajectory Distillation) 데이터셋"
+      why_needed: "작업은 성공하지만 불필요한 우회, 망설임, 과도한 정지로 사이클 타임이 늘어납니다."
+      dataset_mix:
+        real_teleop_ratio: 40
+        recovery_dagger_ratio: 10
+        sim_dr_ratio: 50
+      required_modalities:
+        - "오버헤드 RGB 카메라 (전체 경로 관측)"
+        - "관절 위치 및 속도 (qpos, qvel)"
+        - "타임스탬프 정밀 제어 명령 (action)"
+      collection_conditions:
+        - "숙련 오퍼레이터의 끊김 없는 최단 시간 성공 궤적(Expert Demo) 위주 수집"
+        - "시작 자세 -20~+20mm 변화 및 장애물 배치 12종 변형"
+        - "중간 정지(dwell) 없이 연속 동작으로 이어지는 구간 강조"
+      quality_gate: "성공 에피소드 중 상위 25% 최단 사이클 타임만 선별, action jitter 임계치 이하"
+      recommended_real_episodes: 30
+      recommended_sim_episodes: 120
   collision_spike:
     scenario: contact_aware_compliance_augmentation
     domain_randomization:
       surface_stiffness_scale: [0.5, 2.0]
       table_height_jitter_mm: [-5.0, 5.0]
     target_sim_episodes: 200
+    data_advice:
+      title: "접촉 인지 순응 제어(Contact-aware Compliance) 데이터셋"
+      why_needed: "작업대 높이 편차와 하강 속도 과다로 접촉 시 급격한 토크 스파이크가 발생합니다."
+      dataset_mix:
+        real_teleop_ratio: 25
+        recovery_dagger_ratio: 25
+        sim_dr_ratio: 50
+      required_modalities:
+        - "관절 토크 및 외력 추정값 (effort, F/T)"
+        - "손목 및 측면 RGB 카메라 (하강 높이 확인)"
+        - "관절 위치 및 하강 속도 (qpos, action)"
+      collection_conditions:
+        - "작업대 높이 -5~+5mm 변화 및 표면 강성 0.5~2.0배 조건"
+        - "저속 연착륙(soft contact) 진입 및 접촉 직후 힘 완화 궤적 수집"
+        - "충돌 직전 안전 회피 및 후퇴(backoff) 회복 데모 포함"
+      quality_gate: "토크 센서 30Hz 이상 동기화, 최대 안전 토크(3.5~4.0Nm) 초과 구간 자동 태깅"
+      recommended_real_episodes: 30
+      recommended_sim_episodes: 200
 rule_templates:
   grasp_slip:
     parameter_adjustments:
@@ -56,6 +132,22 @@ default_vla_template:
   domain_randomization:
     pose_jitter_mm: [-10.0, 10.0]
   target_sim_episodes: 100
+  data_advice:
+    title: "실패 구간 집중 타깃 보강 데이터셋"
+    why_needed: "반복 실패 구간 주변의 시각 및 관절 상태 다양성이 부족합니다."
+    dataset_mix:
+      real_teleop_ratio: 35
+      recovery_dagger_ratio: 20
+      sim_dr_ratio: 45
+    required_modalities:
+      - "손목 및 오버헤드 RGB 카메라 (30Hz)"
+      - "관절 위치, 토크, 액션 (qpos, effort, action)"
+    collection_conditions:
+      - "물체 초기 위치 -10~+10mm 변화 조건에서 성공 데모 수집"
+      - "실패 직전 상태에서 복구하는 회복 궤적 포함"
+    quality_gate: "30Hz 동기화, clock skew <= 20ms, 실패 구간 전후 2초 이상 포함"
+    recommended_real_episodes: 25
+    recommended_sim_episodes: 100
 default_rule_template:
   parameter_adjustments:
     approach_speed_scale: 0.9

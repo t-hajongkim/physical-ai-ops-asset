@@ -267,3 +267,52 @@ def test_step4_full_pipeline_skips_l2_on_pass(tmp_path: Path) -> None:
     assert not (store_dir / "datasets/reports/cut_sausage__ep_pass_diag.json").exists()
     assert (store_dir / "datasets/reports/cut_sausage__ep_fail_diag.json").exists()
     assert (store_dir / "datasets/reports/action_proposal.yaml").exists()
+
+
+def test_hypothesis_aggregator_builds_top3_data_advice_plan() -> None:
+    aggregator = RuleBasedHypothesisAggregator.from_yaml(ARM_PRESCRIPTION_PATH)
+    causes = [
+        "grasp_slip",
+        "grasp_slip",
+        "grasp_slip",
+        "near_miss_grasp",
+        "near_miss_grasp",
+        "collision_spike",
+        "inefficient_trajectory",
+    ]
+    diagnoses = [
+        DiagnosisResult(
+            episode_id=f"ep_{i}",
+            site_id="site_a",
+            zone_id="zone_1",
+            robot_type="arm",
+            control_mode="vla",
+            policy_version="vla_v2.0",
+            verdict="FAIL",
+            needs_deep_diagnosis=True,
+            failure_window_sec=(1.0 + i, 2.0 + i),
+            root_cause_category=cause,
+        )
+        for i, cause in enumerate(causes)
+    ]
+
+    proposal = aggregator.build_proposal(diagnoses)
+    assert proposal.sim_augmentation is not None
+    plan = proposal.sim_augmentation["data_advice_plan"]
+    recs = plan["recommendations"]
+
+    assert plan["total_diagnosed"] == 7
+    assert plan["top_causes_covered"] == 3
+    assert [r["priority"] for r in recs] == ["P1", "P2", "P3"]
+    assert [r["root_cause"] for r in recs] == [
+        "grasp_slip",
+        "near_miss_grasp",
+        "collision_spike",
+    ]
+    assert recs[0]["observed_count"] == 3
+    assert recs[0]["share_pct"] == 42.9
+    assert sum(recs[0]["dataset_mix"].values()) == 100
+    assert len(recs[0]["required_modalities"]) >= 3
+    assert len(recs[0]["collection_conditions"]) >= 3
+    assert plan["total_recommended_real_episodes"] == 40 + 35 + 30
+    assert plan["total_recommended_sim_episodes"] == 200 + 150 + 200
